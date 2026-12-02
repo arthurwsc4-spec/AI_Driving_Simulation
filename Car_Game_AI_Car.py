@@ -1,4 +1,7 @@
-import pygame, math
+import pygame, math, tensorflow, random
+import numpy as np
+from keras import layers, models, optimizers
+from collections import deque 
 #Build a Car Simulation in Python | Step by Step (For AI Training)    34:00
 
 pygame.init()
@@ -47,9 +50,9 @@ Brake_Color = (220, 50, 50)
 Pedal_BackGround = (90, 90, 90)
 
 #AI ----------------------
-input_dimensions = 6 #how many things the AI will receive to analyse
-action_dimensions = 5 #possible action the AI is able to take
-steer_map = [-1.0, -0.5, 0.0, 0.5, 1.0] #-1 == full left, 1 == full right
+Input_Dimensions = 6 #how many things the AI will receive to analyse
+Action_Dimensions = 5 #possible action the AI is able to take
+Steer_Map = [-1.0, -0.5, 0.0, 0.5, 1.0] #-1 == full left, 1 == full right
 #learning parameters
 Gamma = 0.99 #how much the reward will impact
 Learning_Rate = 0.001 #the speed the AI will learn[
@@ -95,7 +98,7 @@ def Point_To_Segment_Distance(point_x, point_y, ax, ay, bx, by):
     proj_y = ay + t * uy
     return math.hypot(point_x - proj_x, point_y - proj_y)
 
-def Ray_Cast(origin, angle, obstacles):
+def Ray_Cast(origin, angle):
     origin_x, origin_y = origin
     dx, dy = math.cos(angle), math.sin(angle)
     for dist in range(0, Max_Sensor_Distance, Sensor_Step):
@@ -108,7 +111,7 @@ def Ray_Cast(origin, angle, obstacles):
                 return dist
     return Max_Sensor_Distance  #Sensor Rays did not hit anything
 
-def get_state(car, obstacles):
+def get_state(car):
     sensors = [Ray_Cast((car.x, car.y), car.angle + a, obstacles) / Max_Sensor_Distance for a in Sensor_Angles]
     #this is to maintain the values between 0 and 1, because neural network learns better when the values are in a constant range
     normalize_speed = car.speed/Max_Speed
@@ -139,14 +142,11 @@ class Car:
         self.angular_velocity += (target_angular_velocity - self.angular_velocity) * min(1.0, Steer_Smoothing * dt)
         self.angle += self.angular_velocity * dt
 
-        prev_x, prev_y = self.x, self.y           #previous position of the car
         self.x += math.cos(self.angle) * self.speed * dt   # cosine controls the movement on the x axis
         self.y += math.sin(self.angle) * self.speed * dt   # sine controls the movement on the y axis
+        return self.collision()
 
-        distance = math.hypot(self.x - prev_x, self.y - prev_y)
-        return distance
-
-    def collision(self, obstacles):
+    def collision(self):
         hw, hh = Car_Width / 2, Car_Height / 2
         if self.x < hw or self.x > Game_Width - hw or self.y < hh or self.y > Game_Height - hh:
             return True
@@ -162,6 +162,31 @@ class Car:
         rotate = pygame.transform.rotate(car_surface, -math.degrees(self.angle)) #pygame uses degrees to turn, and positive angle rotate counter clockwise
         screen.blit(rotate, rotate.get_rect(center=(self.x, self.y)))
 
+# Build the AI Brain
+def build_brain():
+    model = models.Sequential([layers.Input(shape=(Input_Dimensions, )), 
+                               layers.Dense(units=128, activation='relu'), 
+                               layers.Dense(units=128, activation='relu'), 
+                               layers.Dense(Action_Dimensions)]) 
+    #relu = retified learning unit          .Dense == hidden layers
+
+    model.compile(optimizer=optimizers.Adam(Learning_Rate), loss="mse")
+    return model
+
+memory = deque(maxlen=Memory_Size) #when memory is full it automatically deletes the older ones
+def training(online, target):
+    if len(memory) < Batch_Size:
+        return
+
+    batch = random.sample(memory, Batch_Size)
+    states, actions, rewards, next_states, dones = map(np.array, zip(*batch))
+
+    q_values = online.predict(states, verbose=0)
+    q_next_online = online.predict(next_states, verbose=0)
+    q_next_target = online.predict(next_states, verbose=0)
+
+obstacles = []
+
 def main():
     clock = pygame.time.Clock()
     car = Car()
@@ -169,7 +194,6 @@ def main():
     score = 0
     max_score = 0
     game_over = False
-    obstacles = []
     prev_mouse = None
     show_sensors = True
 
