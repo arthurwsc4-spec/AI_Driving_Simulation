@@ -118,7 +118,7 @@ def get_state(car):
     sensors = [Ray_Cast((car.x, car.y), car.angle + a) / Max_Sensor_Distance for a in Sensor_Angles]
     #this is to maintain the values between 0 and 1, because neural network learns better when the values are in a constant range
     normalize_speed = car.speed/Max_Speed
-    return np.array(sensors, [normalize_speed], dtype=np.float32)
+    return np.array(sensors + [normalize_speed], dtype=np.float32)
 
 class Car:
     def __init__(self):
@@ -126,7 +126,7 @@ class Car:
 
     def reset(self):
         self.x = Car_Width
-        self.y = Car_Height
+        self.y = Car_Height 
         self.angle = 0.0  #direction car is facing
         self.speed = 0.0
         self.angular_velocity = 0.0
@@ -186,7 +186,7 @@ def training(online, target):
 
     q_values = online.predict(states, verbose=0)
     q_next_online = online.predict(next_states, verbose=0)
-    q_next_target = online.predict(next_states, verbose=0)
+    q_next_target = target.predict(next_states, verbose=0)
 
     for i in range(Batch_Size):
         if dones[i]:
@@ -200,7 +200,7 @@ def training(online, target):
 
 obstacles = []
 
-def reward(collided, speed, front, brake_hold, distance):
+def atr_reward(collided, speed, front, brake_hold, distance):
     reward = 0
 
     if brake_hold < 0.3:    #make AI go forward
@@ -273,64 +273,65 @@ def main():
         else:
             action = np.argmax(online_network.predict(state.reshape(1, -1), verbose=0))
 
-            steer = Steer_Map[action]
-            steer *= (0.3, 1.0 - car.speed / Max_Speed)
+        steer = Steer_Map[action]
+        steer *= max(0.3, 1.0 - car.speed / Max_Speed)
 
-            front = state[2]
-            brake = np.clip((0.6 - front) * 2.5, 0, 1)
+        front = state[2]
+        brake = np.clip((0.6 - front) * 2.5, 0, 1)
 
-            if brake > 0.05:
-                throttle = 0.0
-                brake_hold += dt
-            else:
-                throttle = max(0.3, 1 - abs(steer))
-                brake_hold = 0.0
+        if brake > 0.05:
+            throttle = 0.0
+            brake_hold += dt
+        else:
+            throttle = max(0.3, 1 - abs(steer))
+            brake_hold = 0.0
 
-            prev_x, prev_y = car.x, car.y
-            done = car.step(dt, throttle, brake, steer)
-            dist = math.hypot(car.x - prev_x, car.y - prev_y)
+        prev_x, prev_y = car.x, car.y
+        done = car.step(dt, throttle, brake, steer)
+        dist = math.hypot(car.x - prev_x, car.y - prev_y)
 
-            #stall detection
-            if dist < Stall_Distance_EPS:
-                stall_time += dt
-            else:
-                stall_time = 0.0
+        #stall detection
+        if dist < Stall_Distance_EPS:
+            stall_time += dt
+        else:
+            stall_time = 0.0
 
-            reward = reward(done, car.speed, front, brake_hold, dist)
-            next_state = get_state(car)
+        reward = atr_reward(done, car.speed, front, brake_hold, dist)
+        next_state = get_state(car)
 
-            if stall_time > Stall_Limit:
-                done = True
-                reward = -6.0
+        if stall_time > Stall_Limit:
+            done = True
+            reward = -6.0
 
-            memory.append((state, action, reward, next_state, done))
-            training(online_network, target_network)
+        memory.append((state, action, reward, next_state, done))
+        training(online_network, target_network)
 
-            state = next_state
-            episode_score += 1
-            steps += 1
+        state = next_state
+        episode_score += 1
+        steps += 1
 
-            epsilon = max(Exploration_End, epsilon - Exploration_Decay)
+        epsilon = max(Exploration_End, epsilon - Exploration_Decay)
 
-            #update the target network
-            if steps % Target_Update_Steps == 0:
-                target_network.set_weights(online_network.get_weights())
+        #update the target network
+        if steps % Target_Update_Steps == 0:
+            target_network.set_weights(online_network.get_weights())
 
-            if done:
-                last_20_scores.append(episode_score)
-                max_score = max(max_score, episode_score)
-                average20 = sum(last_20_scores) / len(last_20_scores)
+        if done:
+            last_20_scores.append(episode_score)
+            max_score = max(max_score, episode_score)
+            average20 = sum(last_20_scores) / len(last_20_scores)
 
-                print(f"""Episode: {episode} | 
+            print(f"""Episode: {episode} | 
                       Score: {episode_score} |
                       Max: {max_score} |
                       Averege 20: {average20:.1f}""")
 
-                episode += 1
-                episode_score = 0
-                brake_hold = 0
-                car.reset()
-                state = get_state(car)
+            episode += 1
+            episode_score = 0
+            brake_hold = 0
+            stall_time = 0
+            car.reset()
+            state = get_state(car)
 
         #Draw Obstacles
         for i in range(0, len(obstacles)-1, 2):
@@ -352,7 +353,7 @@ def main():
         screen.blit(Font.render(f"Episode: {episode}, Score: {episode_score}, Max: {max_score}, Average: {average20_disponible:.1f}", 
                                 True, (255, 255, 255)), (10, Game_Height + 8))
 
-        screen.blit(Font.render(f"Episolon: {epsilon:.3f}"), True, (200, 200, 200), (10, Game_Height + 36))
+        screen.blit(Font.render(f"Episolon: {epsilon:.3f}", True, (200, 200, 200)), (10, Game_Height + 36))
 
         draw_steering_wheel(steer)
         draw_pedal(Throttle_Position, throttle, Throttle_Color, "T")
