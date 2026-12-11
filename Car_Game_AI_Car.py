@@ -342,7 +342,7 @@ def main():
                 d = Ray_Cast((car.x, car.y), car.angle + a)
                 end_x = car.x + math.cos(car.angle + a) * d
                 end_y = car.y + math.sin(car.angle + a) * d
-                pygame.draw.line(screen, Sensor_Color, (car.x, car.y), (end_x, end_y), 1)
+                pygame.draw.line(screen, Sensor_Color, (int(car.x), int(car.y)), (int(end_x), int(end_y)), 1)
                 pygame.draw.circle(screen, Sensor_Color, (int(end_x), int(end_y)), 3)
 
         car.draw_car(screen)
