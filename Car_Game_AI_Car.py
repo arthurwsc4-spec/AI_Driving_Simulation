@@ -2,7 +2,7 @@ import pygame, math, tensorflow, random
 import numpy as np
 from keras import layers, models, optimizers
 from collections import deque 
-#Build a Car Simulation in Python | Step by Step (For AI Training)    34:00
+#https://www.youtube.com/watch?v=x54ZP7KSMJg    19:18
 
 pygame.init()
 
@@ -60,9 +60,12 @@ Batch_Size = 64 #amount of cars that will be traing per epoch
 Memory_Size = 50_000 #how many runs it will remember
 Target_Update_Steps = 1000
 
-Exploration_Rate = 1.0
+Exploration_Start = 1.0
 Exploration_End = 0.05
 Exploration_Decay = 0.0004
+
+Stall_Limit = 1.5 #time that car can be almost still in seconds
+Stall_Distance_EPS= 1.0 #px threshold for no movement
 
 # Helper Functions
 def draw_steering_wheel(steer):
@@ -112,10 +115,10 @@ def Ray_Cast(origin, angle):
     return Max_Sensor_Distance  #Sensor Rays did not hit anything
 
 def get_state(car):
-    sensors = [Ray_Cast((car.x, car.y), car.angle + a, obstacles) / Max_Sensor_Distance for a in Sensor_Angles]
+    sensors = [Ray_Cast((car.x, car.y), car.angle + a) / Max_Sensor_Distance for a in Sensor_Angles]
     #this is to maintain the values between 0 and 1, because neural network learns better when the values are in a constant range
     normalize_speed = car.speed/Max_Speed
-    return sensors, [normalize_speed, car.angular_velocity / Max_Steer_Rate]
+    return np.array(sensors, [normalize_speed], dtype=np.float32)
 
 class Car:
     def __init__(self):
@@ -185,17 +188,58 @@ def training(online, target):
     q_next_online = online.predict(next_states, verbose=0)
     q_next_target = online.predict(next_states, verbose=0)
 
+    for i in range(Batch_Size):
+        if dones[i]:
+            q_values[i, actions[i]] = rewards[i]
+        else:
+            a_star = np.argmax(q_next_online[i]) #selects the best action
+            q_values[i, actions[i]] = rewards[i] + Gamma * q_next_target[i, a_star]
+
+    online.fit(states, q_values, verbose=0)
+
+
 obstacles = []
+
+def reward(collided, speed, front, brake_hold, distance):
+    reward = 0
+
+    if brake_hold < 0.3:    #make AI go forward
+        reward += 0.02 * distance
+
+    if speed < 30:
+        reward -= 0.05
+
+    if front < 0.6:
+        reward -= (0.6 - front) * 2
+
+    if front < 0.2 and speed > 120:
+        reward -= 3
+
+    if collided:
+        reward -= 15
+
+    return reward
 
 def main():
     clock = pygame.time.Clock()
     car = Car()
     running = True
-    score = 0
+    episode_score = 0
     max_score = 0
-    game_over = False
     prev_mouse = None
     show_sensors = True
+    state = get_state(car)
+    brake_hold = 0.0
+    stall_time = 0.0
+    last_20_scores = deque(maxlen=20)
+
+    epsilon = Exploration_Start
+    steps = 0
+    episode = 1
+
+    online_network = build_brain()
+    target_network = build_brain()
+    target_network.set_weights(online_network.get_weights())
 
     while running:
         dt = clock.tick(60)/1000.0   #delta time == how much time has passed between 2 frames, returns the time in miliseconds
@@ -211,14 +255,10 @@ def main():
                     show_sensors = not show_sensors
                 elif e.key == pygame.K_c:
                     obstacles.clear()
-                elif e.key == pygame.K_r and game_over:
-                    car.reset()
-                    score = 0
-                    game_over = False
-                    obstacles.clear()
+
 
         #Draw Obstacles
-        if pygame.mouse.get_pressed()[0] and not game_over:
+        if pygame.mouse.get_pressed()[0]:
             mouse_x, mouse_y = pygame.mouse.get_pos()
             if Game_Height > mouse_y:
                 if prev_mouse:
@@ -227,41 +267,79 @@ def main():
         else:
             prev_mouse = None
 
-        #User Input
-        keys = pygame.key.get_pressed()
-        throttle = 0.0
-        brake = 0.0
-        steer = 0.0   #negative goes to left and positive to right
+        #AI Logic
+        if random.random() < epsilon:
+            action = random.randint(0, Action_Dimensions - 1)
+        else:
+            action = np.argmax(online_network.predict(state.reshape(1, -1), verbose=0))
 
-        if keys[pygame.K_w] or keys[pygame.K_UP]:
-            throttle = 1.0
-        if keys[pygame.K_s] or keys[pygame.K_DOWN]:
-            brake = 1.0
-        if keys[pygame.K_a] or keys[pygame.K_LEFT]:
-            steer = -1.0
-        if keys[pygame.K_d] or keys[pygame.K_RIGHT]:
-            steer = 1.0
+            steer = Steer_Map[action]
+            steer *= (0.3, 1.0 - car.speed / Max_Speed)
 
-        # Update the Simulation
-        if not game_over:
-            distance = car.step(dt, throttle, brake, steer)
+            front = state[2]
+            brake = np.clip((0.6 - front) * 2.5, 0, 1)
 
-            #score only if moved
-            if distance > 1.0:
-                score += 1
-                max_score = max(score, max_score)
+            if brake > 0.05:
+                throttle = 0.0
+                brake_hold += dt
+            else:
+                throttle = max(0.3, 1 - abs(steer))
+                brake_hold = 0.0
 
-            if car.collision(obstacles):
-                game_over = True
+            prev_x, prev_y = car.x, car.y
+            done = car.step(dt, throttle, brake, steer)
+            dist = math.hypot(car.x - prev_x, car.y - prev_y)
+
+            #stall detection
+            if dist < Stall_Distance_EPS:
+                stall_time += dt
+            else:
+                stall_time = 0.0
+
+            reward = reward(done, car.speed, front, brake_hold, dist)
+            next_state = get_state(car)
+
+            if stall_time > Stall_Limit:
+                done = True
+                reward = -6.0
+
+            memory.append((state, action, reward, next_state, done))
+            training(online_network, target_network)
+
+            state = next_state
+            episode_score += 1
+            steps += 1
+
+            epsilon = max(Exploration_End, epsilon - Exploration_Decay)
+
+            #update the target network
+            if steps % Target_Update_Steps == 0:
+                target_network.set_weights(online_network.get_weights())
+
+            if done:
+                last_20_scores.append(episode_score)
+                max_score = max(max_score, episode_score)
+                average20 = sum(last_20_scores) / len(last_20_scores)
+
+                print(f"""Episode: {episode} | 
+                      Score: {episode_score} |
+                      Max: {max_score} |
+                      Averege 20: {average20:.1f}""")
+
+                episode += 1
+                episode_score = 0
+                brake_hold = 0
+                car.reset()
+                state = get_state(car)
 
         #Draw Obstacles
         for i in range(0, len(obstacles)-1, 2):
             pygame.draw.line(screen, Obstacle_Color, obstacles[i], obstacles[i+1], 3)
 
         #Draw the Sensors
-        if show_sensors and not game_over:
+        if show_sensors:
             for a in Sensor_Angles:
-                d = Ray_Cast((car.x, car.y), car.angle + a, obstacles)
+                d = Ray_Cast((car.x, car.y), car.angle + a)
                 end_x = car.x + math.cos(car.angle + a) * d
                 end_y = car.y + math.sin(car.angle + a) * d
                 pygame.draw.line(screen, Sensor_Color, (car.x, car.y), (end_x, end_y), 1)
@@ -270,12 +348,11 @@ def main():
         car.draw_car(screen)
 
         #Panel UI
-        screen.blit(Font.render(f"Score: {score}, Max Score: {max_score}", True, Text_Color), (10, Game_Height + 8))
-        screen.blit(Font.render("W/A/S/D or Arrows | V = Sensors | C = Clear | R = Restart", True, Text_Color), (10, Game_Height + 32))
+        average20_disponible = sum(last_20_scores) / len(last_20_scores) if last_20_scores else 0.0
+        screen.blit(Font.render(f"Episode: {episode}, Score: {episode_score}, Max: {max_score}, Average: {average20_disponible:.1f}", 
+                                True, (255, 255, 255)), (10, Game_Height + 8))
 
-        if game_over:
-            screen.blit(Font.render("Game Over! You crashed, press R to Restart.", True, (255, 100, 100)), (10, Game_Height + 64))
-        pygame.display.flip()
+        screen.blit(Font.render(f"Episolon: {epsilon:.3f}"), True, (200, 200, 200), (10, Game_Height + 36))
 
         draw_steering_wheel(steer)
         draw_pedal(Throttle_Position, throttle, Throttle_Color, "T")
